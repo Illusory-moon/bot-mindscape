@@ -2980,6 +2980,23 @@ def _rc_window(sec, terms, max_chars):
     return "…" + win.strip() + tail_note
 
 
+def rc_boost_hit(doc, kw):
+    """这份资料有没有被 `boost` 词表点名 —— 有就该排前面。
+
+    2026-12-01 真事故：她问"下一轮是什么"，而那份"当前轮次"的资料写的是另一种说法，
+    查询词只命中一个版本号，被打分压到第 5 名，于是她读到别处的内容、答错了对象。
+    所以配置里可以给资料标注 `boost: [词...]`：查询命中这些词就优先取它。
+    """
+    try:
+        words = [str(x) for x in (doc.get("boost") or []) if str(x).strip()]
+    except Exception:
+        return 0
+    if not words:
+        return 0
+    low = str(kw or "").lower()
+    return 1 if any(w.lower() in low for w in words) else 0
+
+
 def rc_search_sections(path, keyword, limit=3, max_chars=8000):
     """在结构化文档里按【段落】检索 —— 问到某个主题就给整段，不是散落的几行。
 
@@ -3107,21 +3124,32 @@ async def lookup_knowledge(*args, **kwargs):
         if not _want_ok(d["name"]):
             continue
         hits, total, score = rc_search_sections(d["path"], kw)
+        boost = rc_boost_hit(d, kw)
+        if boost and hits:
+            # 被词表点名时，含这些词的段排前面（她要问的是"轮次"，不是别的杂项）
+            _bw = [str(x).lower() for x in (d.get("boost") or []) if str(x).strip()]
+            hits = sorted(hits, key=lambda s: -sum(1 for w in _bw if w in s.lower()))
         if hits:
-            picked.append((score, d["name"], hits))
+            picked.append((score, d["name"], hits, boost))
+        elif boost:
+            # 被 boost 点名但正文没命中那些词 ⇒ 至少把那一段（含 boost 词的）给她 ✓
+            bh, _, _ = rc_search_sections(d["path"], " ".join(d.get("boost") or []))
+            if bh:
+                picked.append((score, d["name"], bh, boost))
     if wants and not picked:
         # 给了 which 却什么都没查到 ⇒ 回退全库再找一遍（她说得出名字，说明她真想查这块 ✓）
         for d in docs:
             hits, total, score = rc_search_sections(d["path"], kw)
             if hits:
-                picked.append((score, d["name"], hits))
+                picked.append((score, d["name"], hits, rc_boost_hit(d, kw)))
     multi = len(picked) > 1
     # ⚠️ 2026-10-29 实测：原来按"段长"排 ⇒ 4.1（更长）压过 4.2 ⇒ 她讲错版本 ✗
     #    ⇒ 先看**标题命中**，再看命中词数，最后才看长度；并且多份命中只给最相关 3 份（降噪）
-    picked.sort(key=lambda x: (-x[0][0], -x[0][1], -sum(len(h) for h in x[2])))
+    # boost 优先（2026-12-01）：被词表点名的资料排最前 ✓
+    picked.sort(key=lambda x: (-x[3], -x[0][0], -x[0][1], -sum(len(h) for h in x[2])))
     if multi:
         picked = picked[:3]
-    for _idx, (_score, name, hits) in enumerate(picked):
+    for _idx, (_score, name, hits, _boost) in enumerate(picked):
         names.append(name)
         if not multi:
             blocks.extend(hits)
