@@ -363,6 +363,7 @@ def rc_knowledge_for(self_id):
                 if p:
                     out.append({"name": str(k.get("name") or "资料"),
                                 "desc": str(k.get("desc") or ""),
+                                "boost": k.get("boost") or [],
                                 "path": p})
         return out
     return []
@@ -450,14 +451,12 @@ def rc_search_sections(path, keyword, limit=3, max_chars=8000):
     ⚠️ 2026-10-29：标题必须加权 —— 否则「4.2」这种词在 4.1 节里（`4.2-03` 交叉引用）
  也会命中，再按"段长"排序就会把 4.1 排到 4.2 前面 
     """
-    if not path or not os.path.exists(path):
-        return [], 0
     try:
         with open(path, "r", encoding="utf-8", errors="replace") as f:
             secs = rc_sections(f.read())
-    except Exception:
-        return [], 0
-    terms = split_terms(keyword)
+    except (OSError, TypeError, ValueError):
+        return [], 0, (0, 0)
+    terms = split_terms((keyword or "").lower())
     if not terms:
         return [], len(secs), (0, 0)
     scored = []
