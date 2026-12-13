@@ -12,6 +12,7 @@ import asyncio
 import logging
 import os
 import re
+import time
 
 from astrbot.api import logger, star
 from astrbot.api.event import AstrMessageEvent, filter
@@ -662,6 +663,27 @@ def ms_install_send_guard(check):
             except Exception as _e:
                 logger.warning("[mindscape_guard] 直发补软尾失败: %s", str(_e)[:100])
             sent = await _orig(self, message, **kw)
+            # 只确认平台成功发送的正文。工具状态、空链和发送异常都不算。
+            if (getattr(self, "_has_send_oper", False) and not getattr(message, "type", None)
+                    and ms_chain_text(message).strip()):
+                if self.get_extra("_ms_body_sent") is False:
+                    self.set_extra("_ms_body_sent", True)
+                pending = getattr(self.get_result(), "_ms_dup_pending", None)
+                if pending:
+                    key, norm = pending
+                    if len(_MS_LAST_SENT) >= 64 and key not in _MS_LAST_SENT:
+                        _MS_LAST_SENT.pop(next(iter(_MS_LAST_SENT)))
+                    _MS_LAST_SENT[key] = (norm, time.time())
+                    _rs = globals().get("rc_mark_text_sent")
+                    if _rs is None:
+                        import sys as _gsys
+                        for _gn, _gm in list(_gsys.modules.items()):
+                            if _gn.endswith("mindscape_rescue"):
+                                _rs = getattr(_gm, "rc_mark_text_sent", None)
+                                if _rs is not None:
+                                    break
+                    if _rs is not None:
+                        _rs(self.get_self_id(), self.get_group_id())
             if txt.strip() and private_code:
                 pg_audit("given", self.get_self_id(), self.get_sender_id() or "")
             return sent
@@ -918,45 +940,16 @@ class GuardMixin:
                     event.clear_result()
                     event.stop_event()
                     return
-            # ⭐ 逐字重复兜底（2026-11-09）：同一会话里几秒内发出**一字不差**的正文 ⇒ 第二条不发
-            # 真事故：她误把标签名当工具调（impression_update）⇒ 框架"跳过"⇒ 模型继续生成
-            #   ⇒ 同一句话又发了一遍 ✗
-            try:
-                import time as _t
-                _key = str(event.get_self_id()) + "|" + str(getattr(event, "unified_msg_origin", "") or "")
-                _norm = re.sub(r"\s+", "", txt)
-                _prev = _MS_LAST_SENT.get(_key)
-                _now = _t.time()
-                if _prev and _prev[0] == _norm and (_now - _prev[1]) <= _MS_DUP_WINDOW:
-                    logger.warning("[mindscape_guard] 同会话逐字重复 ⇒ 抑制第二条（%.1f 秒前刚发过）: %s",
-                                   _now - _prev[1], redact(txt)[:60])
-                    event.clear_result()
-                    self.blocked += 1
-                    return
-                _MS_LAST_SENT[_key] = (_norm, _now)
-                if len(_MS_LAST_SENT) > 64:
-                    _MS_LAST_SENT.clear()
-            except Exception as _e:
-                logger.warning("[mindscape_guard] 重复判定异常（不影响发送）: %s", str(_e)[:80])
+            # 保留排版前的判重依据，发送成功后才写入会话记录。
+            key = str(event.get_self_id()) + "|" + str(getattr(event, "unified_msg_origin", "") or "")
+            norm = re.sub(r"\s+", "", txt)
+            prev = _MS_LAST_SENT.get(key)
+            if prev and prev[0] == norm and time.time() - prev[1] <= _MS_DUP_WINDOW:
+                logger.warning("[mindscape_guard] 同会话逐字重复，抑制第二条: %s", redact(txt)[:60])
+                event.clear_result()
+                self.blocked += 1
+                return
             leak = has_tool_leak(txt)
-            # ⭐ 登记「本轮已经把正文发出去了」—— 给救援模块用 ✓
-            # 为什么在这儿：本钩子 **priority=999** ⇒ 真有字要发时一定会走到这一步 ✓
-            #   （`receive` 那边靠它判断「她其实说过了」，免得**再补一句**造成"精分" ✗
-            #     —— 2026-10-17 真事故：她调了个不存在的工具 ⇒ 那步返回空 ⇒ 救援另生成一句 ✗）
-            if txt.strip():
-                try:
-                    _rs = globals().get("rc_mark_text_sent")
-                    if _rs is None:
-                        import sys as _gsys
-                        for _gn, _gm in list(_gsys.modules.items()):
-                            if _gn.endswith("mindscape_rescue"):
-                                _rs = getattr(_gm, "rc_mark_text_sent", None)
-                                if _rs is not None:
-                                    break
-                    if _rs is not None:
-                        _rs(event.get_self_id(), event.get_group_id())
-                except Exception:
-                    pass
             if leak or is_error_text(txt, self.patterns, self.regex):
                 self.blocked += 1
                 # S03: 只记录脱敏摘要，避免上游报错里夹带的密钥进日志
@@ -968,6 +961,8 @@ class GuardMixin:
                 )
                 event.clear_result()
                 event.stop_event()
+                return
+            result._ms_dup_pending = (key, norm)
         except Exception as e:
             logger.warning("[mindscape_guard] 检查失败: %s", str(e)[:120])
 

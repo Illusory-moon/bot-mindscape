@@ -70,6 +70,7 @@ def main():
     dedicated.addHandler(handler)
     dedicated.propagate = False
     dedicated.setLevel(logging.INFO)
+    mod.pg_config = lambda: {'enabled': True}
     mod.pg_redact = lambda value: value.replace('A2B3C4', '[hidden]')
     mod.pg_install_log_filter()
     dedicated.info('code=%s', 'A2B3C4')
@@ -95,7 +96,6 @@ def main():
     sys.modules['astrbot.core.platform'] = types.ModuleType('astrbot.core.platform')
     sys.modules['astrbot.core.platform.astr_message_event'] = base
     audit = []
-    mod.pg_config = lambda: {'enabled': True}
     mod.pg_secret_in = lambda sid, value: 'A2B3C4' in value
     mod.pg_private = lambda event: not event.get_group_id()
     mod.pg_audit = lambda *args: audit.append(args)
